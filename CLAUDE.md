@@ -36,6 +36,12 @@ lives in the owner's Dropbox. No server of our own, no build step.
     list is shown again).
   - **Quick button:** the «+ <name>» button on each stanza uses the first name
     of the list closest to the root (`quickName()`).
+- **Favourites:** `_favourites.txt` in the app folder root, one poem path per
+  line (`cache.names[FAV_KEY]`, uploaded at once like the other lists). A
+  listed path that no longer exists is matched by file name (`favKeys`), so a
+  moved poem stays a favourite. The ☆/★ button next to the picker toggles the
+  open poem (`toggleFav`, online only); favourites head both pickers in a
+  «★ Favourites» group (the PC list has «★ Favourites» / «All poems» headers).
 - **Dropbox-API-Arg header** must be ASCII: non-ASCII chars are escaped as `\uXXXX`
   (see `hdr()`). Poem titles are Cyrillic, so this matters.
 - **Local cache:** `st.cache` in localStorage, `poems[lowercased path] =
@@ -188,6 +194,15 @@ optional, any number, long (pasted from Claude), shown collapsed
   - **Rendering:** each field is a textarea with transparent text over a
     `.backdrop` that draws the visible text with its formatting. Keep their
     font, padding and border identical.
+  - **iOS text inset:** Safari's textarea wraps text a few px inside its
+    content box. `measureInset` finds it by wrapping (the narrowest textarea
+    that keeps a line on one row; fractional px, its probe overrides the app's
+    textarea min-height) and sets `--ti`, which the backdrop adds to its
+    padding. If they differ by even a pixel, a full line wraps differently: the
+    last line is cut off and the caret sits on another line than the text.
+  - **Late web font:** heights are measured again when fonts finish loading
+    (`refit` on `fonts.ready` / `loadingdone`, and after a render while fonts
+    are loading); PT Serif is wider than the fallback, so lines re-wrap.
   - **Italic must not change letter widths,** or the caret drifts from the
     drawn text. That's why no italic font face is loaded: the italic is
     synthesised from the regular face. Don't add `ital` back to the Google
@@ -224,6 +239,13 @@ optional, any number, long (pasted from Claude), shown collapsed
     - Title above: on the first block, if there's no title block.
   - This stanza also offers Heading above (ordinary stanzas without one) and,
     on a title block or epigraph without one, My understanding.
+  - Ordinary stanzas also offer «Split at the cursor» (`splitStanza`: the verse
+    from the cursor on becomes a new stanza below; notes stay with the first
+    part; the cursor is read from the field, or `s._caret` saved on blur) and
+    «Merge with the stanza below» (`mergeStanzas`, after a confirm: lines,
+    «My understanding», aspects, interpretations and questions are appended,
+    the lower stanza's heading is dropped). Formatting moves with the text
+    (`marksIn`, `joinField`).
 - «My understanding» has «+ Other interpretation» (adds an unnamed one and
   focuses it) and «Hide» next to its label.
 - Copy buttons:

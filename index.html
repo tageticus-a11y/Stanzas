@@ -82,6 +82,9 @@
   #poemList .active { background: var(--paper); }
   #poemList .item[aria-selected="true"] { color: var(--gas); font-weight: 700; }
   #poemList .none { padding: 6px 14px; color: var(--muted); }
+  #poemList .phead { padding: 8px 14px 2px; font-size: .78rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  #favBtn { font-size: 1.2rem; line-height: 1; padding: 6px 10px; color: var(--muted); }
+  #favBtn.on { color: var(--gas); border-color: var(--gas); }
   /* The open list is drawn by the browser: give it explicit colors and a normal size */
   #poem optgroup { font: 700 .95rem/1.4 'PT Sans', 'Helvetica Neue', Arial, sans-serif; color: var(--muted); background: var(--surface); }
   #poem option { font: 400 1rem/1.4 'PT Sans', 'Helvetica Neue', Arial, sans-serif; color: var(--ink); background: var(--surface); }
@@ -284,6 +287,7 @@
 <div id="app" hidden>
   <header>
     <select id="poem" aria-label="Poem"></select>
+    <button type="button" id="favBtn" aria-pressed="false" title="Add to favourites">☆</button>
     <button type="button" id="copyVerse">Copy verse</button>
     <button type="button" id="copyAll">Copy all for Claude</button>
     <button type="button" id="copyNew" title="Copy the stanzas after the “Sent to Claude” mark, up to the last one with “My understanding” filled in">Copy new for Claude</button>
@@ -374,17 +378,28 @@ const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/,
 
 /* ============ Utilities ============ */
 const $ = s => document.querySelector(s);
-// Measure the textarea's built-in text inset: an unwrapped textarea without padding is wider than its text by it
+// Measure the textarea's built-in text inset (iOS Safari has one; desktop browsers don't), so the backdrop
+// wraps lines exactly where the textarea does. It's measured by wrapping itself: the narrowest textarea that
+// still fits a line on one row is wider than that line's text by both insets. Fractional widths are kept:
+// a pixel off is enough to wrap a full line differently, which cuts the last line or puts the caret on
+// another line than the drawn text.
 function measureInset() {
+  const base = 'position:absolute;visibility:hidden;left:-9999px;top:0;margin:0;padding:0;border:0;box-sizing:content-box;font:16px/20px Georgia,serif;';
   const t = document.createElement('textarea'), sp = document.createElement('span');
-  t.wrap = 'off';
-  t.style.cssText = 'position:absolute;visibility:hidden;left:-9999px;top:0;width:1px;height:2em;padding:0;border:0;white-space:pre;font:16px Georgia,serif';
-  sp.style.cssText = 'position:absolute;visibility:hidden;left:-9999px;top:0;white-space:pre;font:16px Georgia,serif';
-  t.value = sp.textContent = 'mmmmmmmmmmmmmmmmmmmm';
+  // min-height: the app's textarea style has one, which would make every width look like two rows
+  t.style.cssText = base + 'height:20px;min-height:0;max-height:none;white-space:pre-wrap;overflow:hidden;resize:none';
+  sp.style.cssText = base + 'white-space:pre';
+  t.value = sp.textContent = 'mmmm mmmm mmmm mmmm mmmm';
   document.body.append(t, sp);
-  const d = (t.scrollWidth - sp.getBoundingClientRect().width) / 2;
+  const w = sp.getBoundingClientRect().width;
+  const fits = cw => { t.style.width = cw + 'px'; return t.scrollHeight < 30; };   // one 20px row
+  let lo = w - 2, hi = w + 20, inset = 0;
+  if (!fits(lo) && fits(hi)) {
+    for (let k = 0; k < 16; k++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
+    const d = (hi - w) / 2;
+    if (d > 0.1 && d < 8) inset = Math.round(d * 100) / 100;
+  }
   t.remove(); sp.remove();
-  const inset = d >= 1 && d <= 8 ? Math.round(d) : 0;
   document.documentElement.style.setProperty('--ti', inset + 'px');
   return inset;
 }
@@ -814,7 +829,7 @@ async function listRemote() {
   return {
     files: all.filter(x => x['.tag'] === 'file' && /\.md$/i.test(x.name))
       .map(x => ({ path: x.path_display, rev: x.rev, mod: x.server_modified })),
-    lists: all.filter(x => x['.tag'] === 'file' && (x.name.toLowerCase() === NAMES_FILE || x.path_lower === '/' + ASPECTS_FILE))
+    lists: all.filter(x => x['.tag'] === 'file' && (x.name.toLowerCase() === NAMES_FILE || x.path_lower === '/' + ASPECTS_FILE || x.path_lower === '/' + FAV_FILE))
       .map(x => ({ path: x.path_display, rev: x.rev })),
     folders: all.filter(x => x['.tag'] === 'folder').map(x => x.path_display).sort((a, b) => a.localeCompare(b))
   };
@@ -879,7 +894,39 @@ function allFolders() {
 const NAMES_FILE = '_interpreters.txt';
 // Aspect types: one list for every poem, _aspects.txt in the app folder root, kept in cache.names[ASPECTS_KEY]
 const ASPECTS_FILE = '_aspects.txt', ASPECTS_KEY = '#aspects';   // folder keys start with '/' or are '', so no clash
-const listKey = path => path.toLowerCase() === '/' + ASPECTS_FILE ? ASPECTS_KEY : folderOf({ path }).toLowerCase();
+// Favourite poems: their paths, one per line, in _favourites.txt in the app folder root (cache.names[FAV_KEY])
+const FAV_FILE = '_favourites.txt', FAV_KEY = '#favourites';
+const ROOT_LISTS = { ['/' + ASPECTS_FILE]: ASPECTS_KEY, ['/' + FAV_FILE]: FAV_KEY };
+const listKey = path => ROOT_LISTS[path.toLowerCase()] || folderOf({ path }).toLowerCase();
+// Keys of the favourite poems. A listed path that no longer exists is matched by file name, so a poem
+// moved to another folder in Dropbox stays a favourite.
+function favKeys() {
+  const keys = new Set(), all = Object.keys(cache.poems);
+  listAt(FAV_KEY).forEach(p => {
+    const k = p.toLowerCase();
+    if (cache.poems[k]) { keys.add(k); return; }
+    const same = all.filter(x => x.split('/').pop() === k.split('/').pop());
+    if (same.length === 1) keys.add(same[0]);
+  });
+  return keys;
+}
+async function toggleFav() {
+  if (!current || !cache.poems[current]) return;
+  if (!navigator.onLine) { toast('You’re offline. Connect to the internet to change favourites: they’re saved in Dropbox.', true); return; }
+  const on = favKeys().has(current), path = cache.poems[current].path, file = current.split('/').pop();
+  // drop every line that points at this poem (its path, or an old path with the same file name)
+  const list = listAt(FAV_KEY).filter(p => p.toLowerCase() !== current && !(on && p.toLowerCase().split('/').pop() === file));
+  if (!on) list.push(path);
+  try {
+    await saveList(FAV_KEY, list);
+    renderPicker();
+    toast(on ? 'Removed from favourites.' : 'Added to favourites.');
+  } catch (e) {
+    if (!e.conflict) { handleErr(e); return; }
+    await sync();
+    toast('Favourites were changed on another device. They’re up to date now: tap the star again.', true);
+  }
+}
 // One name per line; blank lines and repeats (in any letter case) dropped, the first spelling kept
 const parseNames = t => t.replace(/\r/g, '').split('\n').map(n => n.replace(/\s+/g, ' ').trim())
   .filter((n, i, all) => n && all.findIndex(x => x.toLowerCase() === n.toLowerCase()) === i);
@@ -1060,6 +1107,12 @@ function renderPicker() {
     groups.get(g).keys.push(k);
   }
   sel.innerHTML = '';
+  // Favourites first, in their own group (the same poems stay in their folders below too)
+  const favs = [...favKeys()].sort((a, b) => nameOf(cache.poems[a]).localeCompare(nameOf(cache.poems[b])));
+  if (favs.length) {
+    const g = document.createElement('optgroup'); g.label = '★ Favourites'; sel.append(g);
+    favs.forEach(k => { const o = document.createElement('option'); o.value = k; o.textContent = '★ ' + nameOf(cache.poems[k]); g.append(o); });
+  }
   [...groups.values()].sort((a, b) => a.f.localeCompare(b.f)).forEach(({ f, keys }) => {
     let parent = sel;
     if (f) { parent = document.createElement('optgroup'); parent.label = folderLabel(f); sel.append(parent); }
@@ -1068,7 +1121,18 @@ function renderPicker() {
     });
   });
   if (current && cache.poems[current]) sel.value = current;
+  favBadge();
 }
+// The star next to the picker shows whether the open poem is a favourite
+function favBadge() {
+  const on = !!current && favKeys().has(current), b = $('#favBtn');
+  b.textContent = on ? '★' : '☆';
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  b.title = on ? 'Remove from favourites' : 'Add to favourites';
+  b.hidden = !current;
+}
+$('#favBtn').addEventListener('click', toggleFav);
 async function openFirst() {
   const last = lastUsed().key;
   const keys = Object.keys(cache.poems);
@@ -1081,7 +1145,7 @@ async function openFirst() {
 async function open(k, scroll) {
   const e = cache.poems[k];
   if (!e) return;
-  current = k; touch(); $('#poem').value = k;
+  current = k; touch(); $('#poem').value = k; favBadge();
   interpOpen.clear(); expanded.clear();
   const needs = e.md == null || (!e.dirty && e.remoteRev && e.rev !== e.remoteRev);
   if (needs && navigator.onLine && e.remoteRev) {
@@ -1321,6 +1385,7 @@ function render() {
   $('#addInterp').hidden = false;
   document.querySelectorAll('main textarea').forEach(grow);
   alignHeads();
+  if (document.fonts.status !== 'loaded') document.fonts.ready.then(refit);   // fonts still on their way
   renderSelbar();
 }
 // Centre each stanza heading over its verse: the text is left-aligned, so measure its widest line
@@ -1431,6 +1496,9 @@ function stanzaEl(s, i) {
     col.append(el);
   });
   if (col.children.length) f.append(col); else f.classList.add('no-text');
+  // «Split at the cursor» uses where the cursor was in the verse when it was left (e.g. for the «+ Add» menu)
+  const vt = view.verse && col.querySelector('textarea');
+  if (vt) vt.addEventListener('blur', () => { s._caret = vt.selectionStart; });
   if (s.und != null && !s.undHidden && view.und) {
     const und = fieldEl(s, 'und', 'f' + i + 'und', 'My understanding', '', [
       // one click for an unnamed other interpretation (the «+ Add» menu has it too)
@@ -1502,6 +1570,8 @@ function stanzaEl(s, i) {
   // A stanza that is really a heading («II», «----») becomes the heading of the next one
   const next = model.stanzas[i + 1];
   if (!kind && next && !kindOf(model, i + 1) && next.head == null) opt(cols, 'tohead', 'Make it the heading below');
+  if (!kind) opt(cols, 'split', 'Split at the cursor');
+  if (!kind && next && !kindOf(model, i + 1)) opt(cols, 'merge', 'Merge with the stanza below');
   if (!s.sent) opt(cols, 'sent', 'Mark as sent to Claude up to here');
   const st = document.createElement('optgroup'); st.label = 'New stanza';
   // ordinary stanzas can't go above a title or epigraph, or between them
@@ -1537,6 +1607,13 @@ function stanzaEl(s, i) {
       changed(); render(); focusField('f' + i + 'head');
     }
     else if (v === 'sent') { setSentMark(i); changed(); render(); }
+    else if (v === 'split') splitStanza(i);
+    else if (v === 'merge') {
+      const nn = stanzaNo(model, i + 1);
+      if (!confirm('Merge stanza ' + nn + ' into ' + name + '? Its lines, aspects and notes are added to ' + name + '.' +
+        (next.head ? ' Its heading “' + next.head + '” will be removed.' : ''))) { add.value = ''; return; }
+      mergeStanzas(i);
+    }
     else if (v === 'o') { s.oths.push(newOther()); reveal('oth'); changed(); render(); focusField('f' + i + 'o' + (s.oths.length - 1)); }
     else if (v === 'above' || v === 'below' || v === 'epigraph' || v === 'title') {
       const at = v === 'below' ? i + 1 : v === 'title' ? 0 : i;
@@ -1626,6 +1703,64 @@ function renderSelbar() {
   document.body.classList.toggle('selecting', idx.length > 0);
   $('#selCount').textContent = idx.length ? selName(idx) + ' selected' : '';
 }
+/* ============ Splitting and merging stanzas ============ */
+// The formatting of obj[key] between from and to, shifted to start at 0: { key: [...], key/i: [...], key/u: [...] }
+function marksIn(obj, key, from, to) {
+  const out = {};
+  for (const k of ['', '/i', '/u']) {
+    const r = (obj.marks[key + k] || []).map(([a, b, c]) => [Math.max(a, from) - from, Math.min(b, to) - from, c]).filter(x => x[0] < x[1]);
+    if (r.length) out[key + k] = r;
+  }
+  return out;
+}
+// Append src[key] to dst[key] after sep, with its formatting
+function joinField(dst, src, key, sep) {
+  const a = dst[key] || '', b = src[key] || '';
+  if (!b.trim()) return;
+  const off = a ? a.length + sep.length : 0;
+  dst[key] = a ? a + sep + b : b;
+  for (const k of ['', '/i', '/u']) {
+    const r = (src.marks[key + k] || []).map(([x, y, c]) => [x + off, y + off, c]);
+    if (r.length) dst.marks[key + k] = (dst.marks[key + k] || []).concat(r);
+  }
+}
+// The verse lines from the cursor on become a new stanza below; the notes stay with the first part
+function splitStanza(i) {
+  // the cursor: in the verse field now, or where it was when the field was left
+  const el = document.getElementById('f' + i + 'text'), s = model.stanzas[i], text = s.text;
+  const at = el && (document.activeElement === el || s._caret == null) ? el.selectionStart : s._caret;
+  const c = Math.min(Math.max(at || 0, 0), text.length);
+  const end1 = text.slice(0, c).replace(/\s+$/, '').length;
+  const start2 = c + (text.length - c - text.slice(c).replace(/^\s+/, '').length);
+  if (!end1 || start2 >= text.length) {
+    toast('Put the cursor in the verse where the new stanza should start, then choose “Split at the cursor” again.', true);
+    render(); return;
+  }
+  const ns = newStanza(text.slice(start2));
+  Object.assign(ns.marks, marksIn(s, 'text', start2, text.length));
+  const first = marksIn(s, 'text', 0, end1);
+  dropMarks(s, 'text'); Object.assign(s.marks, first);
+  s.text = text.slice(0, end1);
+  if (s.sent) { delete s.sent; ns.sent = true; }   // the lines sent to Claude now end in the new stanza
+  delete s._caret;
+  model.stanzas.splice(i + 1, 0, ns);
+  expanded.clear();
+  changed(); render();
+  toast('Split into stanzas ' + stanzaNo(model, i) + ' and ' + stanzaNo(model, i + 1) + '.');
+}
+// The stanza below is joined to this one: its lines after this one's, notes appended, its heading dropped
+function mergeStanzas(i) {
+  const s = model.stanzas[i], n = model.stanzas[i + 1];
+  joinField(s, n, 'text', '\n');
+  joinField(s, n, 'und', '\n\n');
+  s.asps.push(...n.asps); s.oths.push(...n.oths); s.qs.push(...n.qs);
+  if (n.sent) s.sent = true;
+  model.stanzas.splice(i + 1, 1);
+  expanded.clear();
+  changed(); render();
+  toast('Merged into stanza ' + stanzaNo(model, i) + '.');
+}
+
 /* «Sent to Claude up to here»: one stanza per poem carries the mark (stanza.sent, «### Sent to Claude» in the
    file, so it syncs and moves with its stanza). Copying several stanzas for Claude puts it on the last one. */
 function setSentMark(i) { model.stanzas.forEach((s, k) => { if (k === i) s.sent = true; else delete s.sent; }); }
@@ -1891,6 +2026,13 @@ function poemRows() {
       .forEach(k => rows.push({ k, depth: 0, path: folderLabel(folderOf(cache.poems[k])) }));
     return rows;
   }
+  // Favourites first, then the folder tree
+  const favs = [...favKeys()].sort(byName);
+  if (favs.length) {
+    rows.push({ header: '★ Favourites' });
+    favs.forEach(k => rows.push({ k, depth: 0, path: folderLabel(folderOf(cache.poems[k])) }));
+    rows.push({ header: 'All poems' });
+  }
   const root = { kids: new Map(), poems: [] };
   for (const k of keys) {
     let node = root, path = '';
@@ -1916,9 +2058,11 @@ function poemRows() {
 function renderRows(keepActive) {
   const prev = keepActive && plRows.querySelector('.active'), prevId = prev && (prev.dataset.value || prev.dataset.folder);
   plRows.innerHTML = '';
+  const favs = favKeys();
   poemRows().forEach((r, n) => {
     const d = document.createElement('div');
     d.id = 'pl' + n;
+    if (r.header) { d.className = 'phead'; d.textContent = r.header; plRows.append(d); return; }
     d.style.paddingLeft = (14 + r.depth * 18) + 'px';
     if (r.folder) {
       d.className = 'folder'; d.dataset.folder = r.folder; d.setAttribute('aria-expanded', String(r.open));
@@ -1927,7 +2071,7 @@ function renderRows(keepActive) {
       d.append(c);
     } else {
       d.className = 'item'; d.setAttribute('role', 'option'); d.dataset.value = r.k;
-      d.textContent = nameOf(cache.poems[r.k]);
+      d.textContent = (favs.has(r.k) ? '★ ' : '') + nameOf(cache.poems[r.k]);
       d.setAttribute('aria-selected', String(r.k === $('#poem').value));
       if (r.path) { const p = document.createElement('span'); p.className = 'path'; p.textContent = r.path; d.append(p); }
     }
@@ -2134,7 +2278,8 @@ $('#cancelNames').addEventListener('click', () => namesDlg.close());
 // Upload a list (an interpreter list or the aspect types) with its rev; throws e.conflict if it changed elsewhere
 async function saveList(key, list) {
   const k = key.toLowerCase(), old = (cache.names || {})[k];
-  const r = await upload(old ? old.path : key === ASPECTS_KEY ? '/' + ASPECTS_FILE : key + '/' + NAMES_FILE,
+  const rootFile = Object.keys(ROOT_LISTS).find(p => ROOT_LISTS[p] === key);
+  const r = await upload(old ? old.path : rootFile || key + '/' + NAMES_FILE,
     list.join('\n') + (list.length ? '\n' : ''), old ? old.rev : null);
   (cache.names = cache.names || {})[k] = { path: r.path_display, rev: r.rev, list };
   saveCache();
@@ -2162,7 +2307,11 @@ document.addEventListener('visibilitychange', () => {
   else pushAll().catch(() => {});
 });
 window.addEventListener('resize', () => { document.querySelectorAll('main textarea').forEach(grow); alignHeads(); });
-document.fonts.ready.then(() => alignHeads());   // the verse's width depends on the web font
+// Field heights and heading positions depend on the web font. On a phone it often arrives after the poem is
+// drawn, and its wider letters wrap lines anew: measure again, or the last line of a field is cut off.
+function refit() { document.querySelectorAll('main textarea').forEach(grow); alignHeads(); }
+document.fonts.ready.then(refit);
+document.fonts.addEventListener('loadingdone', refit);
 
 /* ============ Start ============ */
 history.scrollRestoration = 'manual';   // where to start is up to scrollToUnfinished
