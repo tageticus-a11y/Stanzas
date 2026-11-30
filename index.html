@@ -1617,6 +1617,7 @@ function stanzaEl(s, i) {
   const next = model.stanzas[i + 1];
   if (!kind && next && !kindOf(model, i + 1) && next.head == null) opt(cols, 'tohead', 'Make it the heading below');
   if (!kind) opt(cols, 'split', 'Split at the cursor');
+  if (LEAD_RE.test(s.text)) opt(cols, 'unindent', 'Remove spaces at line starts');
   if (!kind && next && !kindOf(model, i + 1)) opt(cols, 'merge', 'Merge with the stanza below');
   if (!s.sent) opt(cols, 'sent', 'Mark as sent to Claude up to here');
   const st = document.createElement('optgroup'); st.label = 'New stanza';
@@ -1654,6 +1655,7 @@ function stanzaEl(s, i) {
     }
     else if (v === 'sent') { setSentMark(i); changed(); render(); }
     else if (v === 'split') splitStanza(i);
+    else if (v === 'unindent') unindent(s);
     else if (v === 'merge') {
       const nn = stanzaNo(model, i + 1);
       if (!confirm('Merge stanza ' + nn + ' into ' + name + '? Its lines, aspects and notes are added to ' + name + '.' +
@@ -1771,6 +1773,28 @@ function joinField(dst, src, key, sep) {
   }
 }
 // The verse lines from the cursor on become a new stanza below; the notes stay with the first part
+// Spaces (and tabs, no-break spaces) at the start of a line, e.g. left from indenting lines by hand
+const LEAD_RE = /^[ \t 　]+/m;
+// Remove them from every line of the verse; the formatting stays on the same words
+function unindent(s) {
+  const old = s.text, cut = [];   // [start, length] of each removed run
+  let pos = 0;
+  old.split('\n').forEach(l => {
+    const m = /^[ \t 　]+/.exec(l);
+    if (m) cut.push([pos, m[0].length]);
+    pos += l.length + 1;
+  });
+  if (!cut.length) return;
+  // a position in the old text → the new one: minus what was removed before it (inside a cut: its start)
+  const map = x => { let d = 0; for (const [a, n] of cut) { if (x >= a + n) d += n; else if (x > a) d += x - a; } return x - d; };
+  s.text = old.split('\n').map(l => l.replace(/^[ \t 　]+/, '')).join('\n');
+  for (const k of ['', '/i', '/u', '/a']) {
+    const rs = (s.marks['text' + k] || []).map(([a, b, c]) => [map(a), map(b), c]).filter(r => r[0] < r[1]);
+    if (rs.length) s.marks['text' + k] = rs; else delete s.marks['text' + k];
+  }
+  changed(); render();
+  toast('Removed the spaces at the start of ' + cut.length + (cut.length === 1 ? ' line.' : ' lines.'));
+}
 function splitStanza(i) {
   // the cursor: in the verse field now, or where it was when the field was left
   const el = document.getElementById('f' + i + 'text'), s = model.stanzas[i], text = s.text;

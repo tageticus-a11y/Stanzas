@@ -257,6 +257,9 @@ optional, any number, long (pasted from Claude), shown collapsed
     «My understanding», aspects, interpretations and questions are appended,
     the lower stanza's heading is dropped). Formatting moves with the text
     (`marksIn`, `joinField`).
+  - «Remove spaces at line starts» (only when a line starts with spaces, tabs
+    or no-break spaces: `LEAD_RE`) strips them from every line of the verse,
+    mapping the formatting to the shorter text (`unindent`).
 - «My understanding» has «+ Other interpretation» (adds an unnamed one and
   focuses it) and «Hide» next to its label.
 - Copy buttons:
