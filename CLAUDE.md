@@ -189,6 +189,17 @@ optional, any number, long (pasted from Claude), shown collapsed
   - **In memory:** range lists over the plain text: `obj.marks[field]` for
     colours, `obj.marks[field + '/i']` and `obj.marks[field + '/u']`
     (`[[start, end, kind]]`).
+  - **Line alignment (verse):** a whole encoded line wrapped in
+    `<right>…</right>` or `<center>…</center>` (outermost, around any other
+    tags); in memory `marks[field + '/a'] = [[lineStart, lineEnd, 'right' |
+    'center']]`, shifted with edits like the other formats (a line takes the
+    alignment of a range it overlaps: `lineAligns`). Set with the Left / Centre /
+    Right buttons the palette shows for verse fields (`align`; picking a line's
+    own alignment again makes it left). The backdrop then draws one block per
+    line (`.ln.al-*`); while the field has focus every line shows left-aligned,
+    like the textarea, so the caret stays on the text, with ⇥ / ↔ at the right
+    edge. Spell-check is off in such a field (its squiggles would sit under the
+    left-aligned textarea text). «Copy verse» stays plain text.
   - **Escaping:** backslashes before a literal `<mark`, `</mark`, `<i>`, `</i>`,
     `<u>` or `</u>` are escaped.
   - **Rendering:** each field is a textarea with transparent text over a
@@ -228,7 +239,7 @@ optional, any number, long (pasted from Claude), shown collapsed
   setups. It is a collapsible folder tree with search; open folders are
   remembered per device in `st.open`. Touch devices (iPhone) keep the native
   picker.
-- The format palette (5 colours, I, U, Clear; Ctrl/Cmd+I and +U on PC) sits in the sticky top bar on fine-pointer devices, and
+- The format palette (5 colours, I, U, Clear, plus line alignment in a verse; Ctrl/Cmd+I and +U on PC) sits in the sticky top bar on fine-pointer devices, and
   on its own row under the focused field's label on touch.
 - Each stanza's «+ Add» select has two groups:
   - This stanza: Question, Other interpretation.

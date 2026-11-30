@@ -154,6 +154,19 @@
   #palette .fmt { width: 24px; height: 22px; padding: 0; font: 700 .85rem 'PT Serif', Georgia, serif; }
   #palette .fmt-i { font-style: italic; }
   #palette .fmt-u { text-decoration: underline; }
+  #palette .al { display: none; width: 26px; height: 22px; padding: 0; align-items: center; justify-content: center; }
+  #palette.verse .al { display: inline-flex; }
+  #palette .al svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; fill: none; }
+  /* Aligned verse lines: shown aligned, but left-aligned while editing (as in the textarea, so the caret stays
+     on the text), with a small mark at the right edge */
+  .backdrop .ln { position: relative; }
+  .backdrop .ln.al-right { text-align: right; }
+  .backdrop .ln.al-center { text-align: center; }
+  .hl:focus-within .backdrop .ln { text-align: left; }
+  .hl:focus-within .backdrop .ln.al-right::after, .hl:focus-within .backdrop .ln.al-center::after {
+    position: absolute; right: 2px; top: 0; font: .75rem/1.9 'PT Sans', sans-serif; color: var(--muted); }
+  .hl:focus-within .backdrop .ln.al-right::after { content: '⇥'; }
+  .hl:focus-within .backdrop .ln.al-center::after { content: '↔'; }
   #palette .clear { font-size: .78rem; color: var(--muted); background: transparent; border-color: transparent; padding: 0 4px; }
 
   /* minmax(0, 1fr): a collapsed one's one-line preview must not widen the column past the page */
@@ -336,6 +349,10 @@
   <button type="button" class="fmt fmt-i" data-f="i" aria-label="Italic" title="Italic (Ctrl+I)">I</button>
   <button type="button" class="fmt fmt-u" data-f="u" aria-label="Underline" title="Underline (Ctrl+U)">U</button>
   <button type="button" class="clear" data-f="clear" title="Remove color, italic and underline">Clear</button>
+  <!-- verse only: the alignment of the line(s) the cursor is on -->
+  <button type="button" class="al" data-al="left" aria-label="Align the line left" title="Align left"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 6.5h8M2 10h12M2 13.5h8"/></svg></button>
+  <button type="button" class="al" data-al="center" aria-label="Centre the line" title="Centre the line"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M4 6.5h8M2 10h12M4 13.5h8"/></svg></button>
+  <button type="button" class="al" data-al="right" aria-label="Align the line right" title="Align right"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M6 6.5h8M2 10h12M6 13.5h8"/></svg></button>
 </div>
 
 <dialog id="newDialog">
@@ -562,7 +579,25 @@ function encodeField(o, k) {
   }
   for (let x = open.length - 1; x >= 0; x--) parts.push({ s: shut(open[x]), tag: true });
   // backslashes right before a real tag are doubled, so they can't escape it
-  return parts.map((p, n) => !p.tag && parts[n + 1] && parts[n + 1].tag ? p.s.replace(/\\+$/, b => b + b) : p.s).join('');
+  const out = parts.map((p, n) => !p.tag && parts[n + 1] && parts[n + 1].tag ? p.s.replace(/\\+$/, b => b + b) : p.s).join('');
+  // aligned lines are wrapped whole: <right>…</right>, <center>…</center> (tags never hold a newline, so the
+  // encoded lines are the text's lines)
+  const al = lineAligns(o, k);
+  return al ? out.split('\n').map((l, n) => al[n] ? '<' + al[n] + '>' + l + '</' + al[n] + '>' : l).join('\n') : out;
+}
+/* Line alignment (verse only): marks[k + '/a'] = [[start, end, 'right' | 'center']], one range per aligned
+   line, kept in step with edits like the other formats. A line takes the alignment of a range it overlaps. */
+const ALIGNS = ['right', 'center'];
+function lineSpans(text) {   // [[start, end]] of each line
+  const out = []; let s = 0;
+  text.split('\n').forEach(l => { out.push([s, s + l.length]); s += l.length + 1; });
+  return out;
+}
+// The alignment of each line of obj[k] (null: left), or null when no line is aligned
+function lineAligns(o, k) {
+  const rs = o.marks[k + '/a'];
+  if (!rs || !rs.length) return null;
+  return lineSpans(o[k]).map(([a, b]) => { const r = b > a && rs.find(r => r[0] < b && r[1] > a); return r ? r[2] : null; });
 }
 function decodeMarks(raw) {
   const re = new RegExp(TAG_RE.source, 'g'), ranges = [], ital = [], under = [];
@@ -596,7 +631,7 @@ const mergeRanges = rs => rs.reduce((out, r) => {
   return out;
 }, []);
 // Forget a field's formatting (when the field is removed)
-function dropMarks(o, k) { delete o.marks[k]; delete o.marks[k + '/i']; delete o.marks[k + '/u']; }
+function dropMarks(o, k) { delete o.marks[k]; delete o.marks[k + '/i']; delete o.marks[k + '/u']; delete o.marks[k + '/a']; }
 
 // oths: [{ o, hidden, marks }], qs: [{ q, a?, hidden, marks }]: each carries its own highlights,
 // so fieldEl works on it
@@ -629,11 +664,22 @@ function serialize(m) {
 }
 
 function setField(o, k, lines) {
-  const d = decodeMarks(trimBlank(lines.join('\n')));
+  // whole-line <right>…</right> / <center>…</center> first: the line's alignment
+  const al = [];
+  const raw = trimBlank(lines.join('\n')).split('\n').map((l, n) => {
+    const m = /^<(right|center)>(.*)<\/\1>$/.exec(l);
+    if (m) al[n] = m[1];
+    return m ? m[2] : l;
+  }).join('\n');
+  const d = decodeMarks(raw);
   o[k] = d.text;
   if (d.ranges.length) o.marks[k] = mergeRanges(d.ranges);
   if (d.ital.length) o.marks[k + '/i'] = mergeRanges(d.ital);
   if (d.under.length) o.marks[k + '/u'] = mergeRanges(d.under);
+  if (al.length) {
+    const rs = lineSpans(d.text).map(([a, b], n) => al[n] && b > a ? [a, b, al[n]] : null).filter(Boolean);
+    if (rs.length) o.marks[k + '/a'] = rs;
+  }
 }
 function parseMd(md, fallbackTitle) {
   let title = fallbackTitle, cur = null, buf = null, started = false;   // buf: where content lines go
@@ -1444,7 +1490,7 @@ function fieldEl(obj, key, id, label, cls, tools, collapsible) {
   t._f = { obj, key, bd }; t._prev = t.value;
   paintBackdrop(t);
   t.addEventListener('input', () => {
-    for (const k of [key, key + '/i', key + '/u']) if (obj.marks[k]) obj.marks[k] = shiftMarks(obj.marks[k], t._prev, t.value);
+    for (const k of [key, key + '/i', key + '/u', key + '/a']) if (obj.marks[k]) obj.marks[k] = shiftMarks(obj.marks[k], t._prev, t.value);
     obj[key] = t._prev = t.value;
     paintBackdrop(t); grow(t); changed();
     if (key === 'text') alignHeads(wrap.parentNode);
@@ -1707,7 +1753,7 @@ function renderSelbar() {
 // The formatting of obj[key] between from and to, shifted to start at 0: { key: [...], key/i: [...], key/u: [...] }
 function marksIn(obj, key, from, to) {
   const out = {};
-  for (const k of ['', '/i', '/u']) {
+  for (const k of ['', '/i', '/u', '/a']) {
     const r = (obj.marks[key + k] || []).map(([a, b, c]) => [Math.max(a, from) - from, Math.min(b, to) - from, c]).filter(x => x[0] < x[1]);
     if (r.length) out[key + k] = r;
   }
@@ -1719,7 +1765,7 @@ function joinField(dst, src, key, sep) {
   if (!b.trim()) return;
   const off = a ? a.length + sep.length : 0;
   dst[key] = a ? a + sep + b : b;
-  for (const k of ['', '/i', '/u']) {
+  for (const k of ['', '/i', '/u', '/a']) {
     const r = (src.marks[key + k] || []).map(([x, y, c]) => [x + off, y + off, c]);
     if (r.length) dst.marks[key + k] = (dst.marks[key + k] || []).concat(r);
   }
@@ -1878,20 +1924,37 @@ document.addEventListener('keydown', e => {
 
 /* ============ Highlighting ============ */
 function paintBackdrop(t) {
-  const { obj, key, bd } = t._f, text = obj[key];
+  const { obj, key, bd } = t._f, text = obj[key], al = lineAligns(obj, key);
   bd.textContent = '';
-  for (const r of runs(obj, key)) {
-    const piece = text.slice(r.a, r.b);
-    if (!r.c && !r.i && !r.u) { bd.append(piece); continue; }
+  // the browser draws spelling squiggles where the (left-aligned) textarea has the words, which is off
+  // under aligned lines
+  t.spellcheck = !al;
+  const styled = (r, piece) => {
+    if (!r.c && !r.i && !r.u) return document.createTextNode(piece);
     const el = document.createElement(r.c ? 'mark' : 'span');
     if (r.c) el.className = 'hl-' + r.c;
     if (r.i) el.classList.add('it');
     if (r.u) el.classList.add('ul');
     el.textContent = piece;
-    bd.append(el);
+    return el;
+  };
+  if (!al) {
+    for (const r of runs(obj, key)) bd.append(styled(r, text.slice(r.a, r.b)));
+    // a trailing newline needs something after it to take up its line, as it does in the textarea
+    if (text.endsWith('\n')) bd.append(' ');
+    return;
   }
-  // a trailing newline needs something after it to take up its line, as it does in the textarea
-  if (text.endsWith('\n')) bd.append(' ');
+  // Some lines are aligned: one block per line. While the field is being edited they all show left-aligned,
+  // like the textarea, so the caret stays on the text (CSS); a mark at the edge shows which are aligned.
+  const lines = al.map(a => { const d = document.createElement('div'); d.className = 'ln' + (a ? ' al-' + a : ''); bd.append(d); return d; });
+  let n = 0;
+  for (const r of runs(obj, key)) {
+    text.slice(r.a, r.b).split('\n').forEach((seg, x) => {
+      if (x) n++;
+      if (seg) lines[n].append(styled(r, seg));
+    });
+  }
+  lines.forEach(d => { if (!d.childNodes.length) d.append(document.createElement('br')); });   // empty lines keep their height
 }
 // Keep highlights on the same words after an edit: typing inside a highlight extends it, at its edges doesn't
 function shiftMarks(ranges, old, now) {
@@ -1935,6 +1998,7 @@ document.addEventListener('focusin', e => {
   // PC: in the sticky top bar, so nothing in the stanza shifts or wraps; touch: next to the field's label
   if (finePointer.matches) $('#copyAll').before(palette);
   else e.target.closest('.field').querySelector('label').after(palette);
+  palette.classList.toggle('verse', !!e.target._f && e.target._f.key === 'text');   // alignment: verse only
   palette.hidden = false;
   track();
 });
@@ -1945,8 +2009,25 @@ document.addEventListener('focusout', e => {
 palette.addEventListener('mousedown', e => e.preventDefault());
 palette.addEventListener('click', e => {
   const b = e.target.closest('button');
-  if (b) format(b.dataset.f || b.dataset.c);
+  if (!b) return;
+  if (b.dataset.al) align(b.dataset.al); else format(b.dataset.f || b.dataset.c);
 });
+// Align the lines the cursor or selection is on (verse only). Choosing a line's own alignment again
+// sets it back to left.
+function align(what) {
+  if (!sel || !sel.t.isConnected) return;
+  const { t } = sel, { obj, key } = t._f, { a, b } = sel, k = key + '/a';
+  const spans = lineSpans(obj[key]).filter(([s, e]) => e >= a && s <= Math.max(a, b - (b > a ? 1 : 0)) && e > s);
+  if (!spans.length) { toast('Put the cursor on a line of the verse first, then pick an alignment.'); return; }
+  const now = lineAligns(obj, key) || [], all = lineSpans(obj[key]);
+  const same = spans.every(sp => now[all.findIndex(x => x[0] === sp[0])] === what);
+  const kind = same ? null : what === 'left' ? null : what;
+  let rs = (obj.marks[k] || []).filter(r => !spans.some(([s, e]) => r[0] < e && r[1] > s));
+  if (kind) rs = rs.concat(spans.map(([s, e]) => [s, e, kind])).sort((x, y) => x[0] - y[0]);
+  if (rs.length) obj.marks[k] = rs; else delete obj.marks[k];
+  paintBackdrop(t); grow(t); changed();
+  t.focus({ preventScroll: true }); t.setSelectionRange(a, b);
+}
 // what: a color, 'i' or 'u' (toggle), or 'clear' (all three). With just a cursor it acts on the
 // formatted stretch the cursor is in. The selection stays, so several formats can be applied in a row.
 function format(what) {
